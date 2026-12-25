@@ -447,7 +447,7 @@ export class ChromePool {
       if (sleepMs <= 0) {
         break;
       }
-      await delay(sleepMs);
+      await new Promise((resolve) => setTimeout(resolve, sleepMs));
     }
 
     throw new Error(`等待槽位 CDP 端口 ${cdpPort} 就绪超时（>${budgetMs}ms）`);

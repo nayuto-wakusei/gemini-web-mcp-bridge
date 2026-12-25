@@ -27,7 +27,7 @@ export const SUPERSWARM_ALLOWED_TOOL_NAMES = Object.freeze(
   ]),
 );
 
-export const SUPERSWARM_MCP_APP_NAME_PATTERN = /\bSuperswarm\s*Mcp\b/i;
+export const SUPERSWARM_MCP_APP_NAME_PATTERN = /\b(?:Superswarm\s*Mcp|Gemini\s*Web\s*Mcp\s*Bridge)\b/i;
 
 export const MCP_APPROVE_ONCE_BTN_PATTERN = /^(允许|允许一次|Allow|Allow once)$/i;
 export const STRICT_ALLOW_ONCE_BTN_PATTERN = /^(允许一次|Allow once)$/i;

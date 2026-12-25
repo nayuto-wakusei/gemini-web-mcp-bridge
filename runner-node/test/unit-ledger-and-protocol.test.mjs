@@ -3947,9 +3947,10 @@ test('平台 15 并发硬上限秒检速败：分类器正反例、零 UNKNOWN_N
 test('V2.2.3 follow_up @Superswarm Mcp 精确匹配、结构化实体核实、防误点与审计事件全链路回归', async () => {
   // 1. 纯函数精确/规范化匹配：严守只命中 Superswarm Mcp，绝不误点 Gmail/Drive/Workspace/衍生变体或父容器
   assert.equal(normalizeMcpMentionLabel('  @Superswarm   MCP \u00a0'), 'superswarm mcp');
-  assert.equal(isExactSuperswarmMcpMentionLabel('Superswarm Mcp'), true);
-  assert.equal(isExactSuperswarmMcpMentionLabel('  @Superswarm   MCP '), true);
-  assert.equal(isExactSuperswarmMcpMentionLabel('SuperswarmMcp'), true);
+  assert.equal(isExactSuperswarmMcpMentionLabel('Gemini Web Mcp Bridge'), true);
+  assert.equal(isExactSuperswarmMcpMentionLabel('Superswarm Mcp', 'Superswarm Mcp'), true);
+  assert.equal(isExactSuperswarmMcpMentionLabel('  @Superswarm   MCP ', 'Superswarm Mcp'), true);
+  assert.equal(isExactSuperswarmMcpMentionLabel('SuperswarmMcp', 'Superswarm Mcp'), true);
 
   for (const bad of [
     '',
@@ -3977,7 +3978,7 @@ test('V2.2.3 follow_up @Superswarm Mcp 精确匹配、结构化实体核实、�
     { domIndex: 4, tag: 'div', role: 'option', disabled: false, visible: true, rawText: 'Superswarm Mcp', cleanText: 'Superswarm Mcp' },
     { domIndex: 5, tag: 'button', role: 'menuitem', disabled: false, visible: true, rawText: 'icon Superswarm Mcp', cleanText: 'Superswarm Mcp' },
     { domIndex: 6, tag: 'div', role: 'menuitem', disabled: false, visible: true, rawText: 'Superswarm Mcp Helper', cleanText: 'Superswarm Mcp Helper' },
-  ]);
+  ], 'Superswarm Mcp');
   assert.ok(picked);
   assert.equal(picked.domIndex, 5, '必须优先精确选中可见非禁用的 button[role="menuitem"]');
   assert.equal(picked.matchedLabel, 'Superswarm Mcp');
@@ -3986,7 +3987,7 @@ test('V2.2.3 follow_up @Superswarm Mcp 精确匹配、结构化实体核实、�
     { domIndex: 0, tag: 'button', role: 'menuitem', disabled: false, visible: true, rawText: 'Gmail', cleanText: 'Gmail' },
     { domIndex: 1, tag: 'button', role: 'menuitem', disabled: false, visible: true, rawText: 'Google Drive', cleanText: 'Google Drive' },
     { domIndex: 2, tag: 'button', role: 'menuitem', disabled: false, visible: true, rawText: 'Superswarm Mcp Helper', cleanText: 'Superswarm Mcp Helper' },
-  ]);
+  ], 'Superswarm Mcp');
   assert.equal(noMatch, null, '不含精确匹配项时必须返回 null，绝不误点其他扩展');
 
   // 3. 结构化实体核实：双兼容 Island Lexical <strong> 与老 Angular Quill inline-chip/at-mention-chip，绝不把裸纯文本当成功
@@ -3994,7 +3995,7 @@ test('V2.2.3 follow_up @Superswarm Mcp 精确匹配、结构化实体核实、�
     verifyLexicalMcpMentionEntity({
       editorText: '@Superswarm Mcp ',
       entities: [{ tag: 'strong', text: '@Superswarm Mcp', isLexicalText: true, isMentionAttr: false, contentEditable: null }],
-    }),
+    }, 'Superswarm Mcp'),
     { verified: true, entityTag: 'strong', entityText: '@Superswarm Mcp' },
   );
   assert.deepEqual(
@@ -4003,7 +4004,7 @@ test('V2.2.3 follow_up @Superswarm Mcp 精确匹配、结构化实体核实、�
       entities: [
         { tag: 'span', text: '\ufeffSuperswarm Mcp\ufeff', isLexicalText: false, isMentionAttr: false, isAtMentionChip: false, chipRawText: '@Superswarm Mcp', docChipTitle: null, contentEditable: null },
       ],
-    }),
+    }, 'Superswarm Mcp'),
     { verified: true, entityTag: 'inline-chip', entityText: '@Superswarm Mcp' },
   );
   assert.deepEqual(
@@ -4012,7 +4013,7 @@ test('V2.2.3 follow_up @Superswarm Mcp 精确匹配、结构化实体核实、�
       entities: [
         { tag: 'span', text: 'Superswarm Mcp', isLexicalText: false, isMentionAttr: false, isAtMentionChip: true, chipRawText: null, docChipTitle: 'Superswarm Mcp', contentEditable: null },
       ],
-    }),
+    }, 'Superswarm Mcp'),
     { verified: true, entityTag: 'at-mention-chip', entityText: '@Superswarm Mcp' },
   );
   assert.equal(
@@ -4021,7 +4022,7 @@ test('V2.2.3 follow_up @Superswarm Mcp 精确匹配、结构化实体核实、�
       entities: [
         { tag: 'span', text: 'Google Keep', isLexicalText: false, isMentionAttr: false, isAtMentionChip: true, chipRawText: '@Google Keep', docChipTitle: 'Google Keep', contentEditable: null },
       ],
-    }).verified,
+    }, 'Superswarm Mcp').verified,
     false,
     '其他扩展的 Quill 芯片绝不可误判为 Superswarm Mcp 实体',
   );
@@ -4029,7 +4030,7 @@ test('V2.2.3 follow_up @Superswarm Mcp 精确匹配、结构化实体核实、�
   const qlPicked = findSuperswarmMcpMentionCandidate([
     { domIndex: 0, tag: 'button', role: 'menuitem', disabled: false, visible: true, rawText: 'Google Keep Create notes', cleanText: '', titleText: 'Google Keep', ariaLabel: 'Google Keep, Create notes' },
     { domIndex: 1, tag: 'button', role: 'menuitem', disabled: false, visible: true, rawText: 'Superswarm Mcp', cleanText: '', titleText: 'Superswarm Mcp', ariaLabel: 'Superswarm Mcp' },
-  ]);
+  ], 'Superswarm Mcp');
   assert.ok(qlPicked);
   assert.equal(qlPicked.domIndex, 1);
   assert.equal(qlPicked.matchedLabel, 'Superswarm Mcp');
