@@ -17,7 +17,7 @@
 
 ## 工作原理
 
-采用 **「公网隧道（严格路径白名单）+ 官方自定义远程 MCP 连接器（OAuth 2.1）+ 隔离 Chrome 执行器」** 双通道架构，不逆向抓取 Cookie 或私自反代：
+采用 **「Tailscale Funnel 公网 HTTPS 入口（网关内置严格路径白名单）+ 官方自定义远程 MCP 连接器（OAuth 2.1）+ 隔离浏览器执行器」** 双通道架构，无需购买域名或自建反代，不逆向抓取 Cookie：
 
 ```text
 本机 AI 客户端 (Antigravity / Codex / Claude Code / Windsurf / DSH)
@@ -26,20 +26,20 @@
 superswarm-core (Rust 单二进制)
   ├─ 调度与 redb 持久化账本 / inbox·workspace·outbox 权限隔离
   ├─ 本地回环管理口 (/v1/* — 严禁暴露公网)
-  └─ 一体化远程网关 (默认 127.0.0.1:18790)
+  └─ 一体化远程网关 (默认 127.0.0.1:18790；白名单外路径一律 404)
         ├─ /mcp 与 /mcp/{token}          (12 个远程 MCP 工具，允许 Origin: https://gemini.google.com)
         ├─ /oauth/* 与 /.well-known/*    (OAuth 2.1 + PKCE + DCR + 一次性 OTP 审批)
         └─ /runner/v1/*                  (Runner 主动出站 HTTPS 长轮询与附件下载)
         │
-        ▼  Cloudflare 命名隧道（未匹配路径一律 404）
-   https://<你的域名>/...
+        ▼  Tailscale Funnel（免域名、免反代；亦可选 Cloudflare 命名隧道）
+   https://<machine>.<tailnet>.ts.net/...
         │
         ├──► 通道 A（工具调用与文件访问）：Gemini 网页端官方「自定义远程 MCP」连接器
         │      OAuth 授权后直接调用 /mcp 的 12 个远程工具读写本机授权目录与交卷箱
         │
         └──► 通道 B（自动派单、传图、巡检）：runner-node (Node.js >= 24 + playwright-core)
-               驱动按号隔离的系统 Chrome Profile (CDP 端口 19230..19249)，
-               负责拉单、新开对话、原生 + 上传图片/附件、选模核验、@Superswarm Mcp 挂载、
+               驱动按号隔离的系统 Chrome / Edge Profile (CDP 端口 19230..19249)，
+               负责拉单、新开对话、原生 + 上传图片/附件、选模核验、@应用名 挂载、
                两阶段防双投（begin_send）与早关页巡检
 ```
 
@@ -66,7 +66,7 @@ superswarm-core (Rust 单二进制)
 │   ├── DEPLOYMENT_GUIDE.md             # 上游部署与排障参考
 │   └── PROTOCOL_CONTRACT_V02.md        # 线缆协议与防双投契约参考
 └── scripts/
-    ├── cloudflared-config.example.yml  # Cloudflare 命名隧道严格路径白名单示例
+    ├── cloudflared-config.example.yml  # （备选）Cloudflare 命名隧道路径白名单示例
     ├── generate_client_snippet.py      # 本机 AI 客户端 stdio 配置生成与探活
     └── check_redaction.py              # 隐私脱敏静态扫描门禁
 ```
@@ -79,8 +79,9 @@ superswarm-core (Rust 单二进制)
 
 - Windows 10/11 x64（或 Linux x64 编译核心）
 - Rust 稳定版工具链（`edition = 2024`，`rust-version = 1.92`；Windows 支持 MSVC 或 `x86_64-pc-windows-gnu` + MinGW-w64）
-- Node.js `>= 24.0.0` + 系统 Google Chrome（用于 `runner-node`）
-- 一个托管在 Cloudflare 的域名 + 官方 `cloudflared`（或其他支持严格路径白名单的 HTTPS 反代）
+- Node.js `>= 24.0.0` + 系统 Google Chrome 或 Microsoft Edge（用于 `runner-node`）
+- **Tailscale 账号（推荐，免费 Personal 版即可）**：免费版支持 6 用户、不限个人设备、50 个 Tagged 资源及 Funnel（仅限非商业用途，入站端口限 `443`/`8443`/`10000`，动态带宽限速但跑 MCP 完全够用）
+- *备选*：托管在 Cloudflare 的域名 + `cloudflared` 命名隧道（或其他 HTTPS 反代）
 
 ### 1. 编译 Rust 核心
 
@@ -100,7 +101,7 @@ Copy-Item "core\target\release\superswarm-core.exe" "$DataRoot\bin\superswarm-co
 ```toml
 gateway_port = 18790
 control_port = 0
-logical_ingress_urls = ["https://swarm.example.com"]
+logical_ingress_urls = ["https://<machine>.<tailnet>.ts.net"]
 allowed_origins = ["https://gemini.google.com"]
 allow_capability_urls = false
 early_close_verified = true
@@ -117,6 +118,8 @@ mode = "task"
 runner_id = "runner-main-1"
 machine_role = "training"
 runner_token = "<通过 pool_manage(action='pair_runner') 获取>"
+# 若本机未装 Chrome，可指定系统 Edge 可执行文件路径：
+# chrome_path = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
 min_avail_ram_mb = 3584
 max_browser_pages = 2
 keep_warm_slots = 1
@@ -131,25 +134,34 @@ cdp_port = 19230
 keep_warm = true
 ```
 
-### 3. 启动网关与 Cloudflare 命名隧道
+### 3. 启动网关与 Tailscale Funnel
 
-参考 [`scripts/cloudflared-config.example.yml`](scripts/cloudflared-config.example.yml)，仅放行 `^/mcp(/.*)?$`、`^/(oauth|\.well-known)/.*$`、`^/runner/v1/.*$` 至 `http://127.0.0.1:18790`，其余路径兜底 `http_status:404`。
+Rust 核心网关本身已在 `core/src/gateway.rs` 内置严格路径白名单（仅放行 `/mcp`、`/oauth/*`、`/.well-known/*`、`/runner/v1/*`，其余路径如 `/v1/*` 一律返回 `404`），因此可直接用 Tailscale Funnel 转发至 `127.0.0.1:18790`：
 
 ```powershell
-# 终端 1：启动 Rust 核心网关
+# 1) 登录 Tailscale（首次需在管理后台启用 Funnel 与 HTTPS 证书）
+tailscale login
+
+# 2) 将本机 18790 暴露为永久公网 HTTPS 地址（跨重启保持）
+tailscale funnel --bg 18790
+tailscale funnel status
+
+# 3) 启动 Rust 核心网关
 $env:SUPERSWARM_DATA_ROOT = "$env:USERPROFILE\.codex-toolkit\superswarm"
 & "$env:SUPERSWARM_DATA_ROOT\bin\superswarm-core.exe" serve
-
-# 终端 2：启动命名隧道
-cloudflared tunnel --protocol http2 --config "$env:SUPERSWARM_DATA_ROOT\cloudflared-config.yml" run <TUNNEL_NAME>
 ```
+
+> **提示**：
+> - `tailscale funnel status` 输出的 `https://<machine>.<tailnet>.ts.net` 即为应填入 `config.toml` 中 `logical_ingress_urls` 的地址。
+> - **系统代理 / TUN 用户注意**：若 Tailscale 客户端提示 `Network map response timeout` 或 `Out of sync`，通常是本地代理接管了控制面流量；在代理规则中将 `tailscaled.exe`、`*.tailscale.io`、`*.ts.net`、`100.64.0.0/10` 设为 `DIRECT` 直连即可。
+> - **备选方案（Cloudflare 命名隧道）**：若更偏好自有域名，可参考 [`scripts/cloudflared-config.example.yml`](scripts/cloudflared-config.example.yml) 仅放行白名单路径，其余兜底 `http_status:404`，再运行 `cloudflared tunnel --protocol http2 --config "$env:SUPERSWARM_DATA_ROOT\cloudflared-config.yml" run <TUNNEL_NAME>`。
 
 验证公网隔离（应分别返回 `200` / `200` / `404`）：
 
 ```powershell
 curl.exe -sS -o NUL -w "local=%{http_code}`n" http://127.0.0.1:18790/.well-known/oauth-protected-resource
-curl.exe -4 -sS -o NUL -w "public=%{http_code}`n" https://swarm.example.com/.well-known/oauth-protected-resource
-curl.exe -4 -sS -o NUL -w "private_blocked=%{http_code}`n" https://swarm.example.com/v1/health
+curl.exe -4 -sS -o NUL -w "public=%{http_code}`n" https://<machine>.<tailnet>.ts.net/.well-known/oauth-protected-resource
+curl.exe -4 -sS -o NUL -w "private_blocked=%{http_code}`n" https://<machine>.<tailnet>.ts.net/v1/health
 ```
 
 ### 4. 接入本机 AI 客户端（`stdio`）
@@ -172,11 +184,17 @@ python scripts/generate_client_snippet.py --probe
    npm install --no-package-lock
    node ./src/cli.mjs login-slot gemini-1
    ```
-3. 在弹出的 Chrome 窗口登录 Google 并打开 `https://gemini.google.com`，在 **设置 → 应用 / 扩展 → 添加自定义远程 MCP** 填入 `https://swarm.example.com/mcp`，走 OAuth 输入上一步 OTP 完成绑定，并**将全部 12 项工具权限设为「始终允许」**（刷新复核）。
+3. 在弹出的浏览器窗口登录 Google 并打开 `https://gemini.google.com/apps`，点击添加自定义远程 MCP，填入 `https://<machine>.<tailnet>.ts.net/mcp`（Client ID / Secret 留空走 DCR），走 OAuth 输入上一步 OTP 完成绑定，并**将全部 12 项工具权限设为「始终允许」**（刷新复核）。
 4. 启动常驻执行器：
    ```powershell
    node ./src/cli.mjs run
    ```
+
+### 6. 多机使用说明
+
+- **独立访问第二台机器的本地文件**：在机器 2 上拉取仓库并重复上述部署，登录同一 Tailscale 账号启用 Funnel 即可获得第二个 `ts.net` 地址；若两台机器关联到**同一个 Google 账号**，在机器 2 的 `config.toml` 顶层设置 `mcp_server_name = "gemini-web-mcp-bridge-2"`（自动对应网页名 `Gemini Web Mcp Bridge 2`），不会互串确认卡。
+- **仅把第二台机器当额外浏览器节点**：无需新注册 MCP 或开 Funnel，在主机调 `pair_runner` 后把机器 2 的 `runner-node` 指向主机现有的 `ts.net` 地址即可。
+- **经由一台机器访问另一台机器的文件**：无需新注册 MCP，直接通过 Tailscale 内网（SMB/NFS）挂载目录并在 `swarm_spawn.workspace.root_path` 指向挂载路径。
 
 ---
 
