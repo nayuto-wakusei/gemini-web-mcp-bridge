@@ -365,6 +365,22 @@ export function loadConfig(overrides = {}) {
     '',
   ).trim();
 
+  const mcpServerName = String(
+    overrides.mcpServerName ??
+    process.env.SUPERSWARM_MCP_SERVER_NAME ??
+    fileCfg.mcp_server_name ??
+    runnerSection.mcp_server_name ??
+    '',
+  ).trim();
+  const mcpAppName = String(
+    overrides.mcpAppName ??
+    process.env.SUPERSWARM_MCP_APP_NAME ??
+    fileCfg.mcp_app_name ??
+    runnerSection.mcp_app_name ??
+    (mcpServerName ? deriveMcpAppNameFromServerName(mcpServerName) : '') ??
+    '',
+  ).trim() || DEFAULTS.FOLLOW_UP_MCP_REATTACH_APP_NAME;
+
   const rawIngress =
     overrides.logicalIngressUrls ??
     process.env.SUPERSWARM_LOGICAL_INGRESS_URLS ??
@@ -560,6 +576,8 @@ export function loadConfig(overrides = {}) {
     runnerId,
     machineRole,
     runnerToken,
+    mcpServerName,
+    mcpAppName,
     logicalIngressUrls,
     proxyUrl,
     preferIpv4,
@@ -638,6 +656,16 @@ export function loadConfig(overrides = {}) {
     geminiUsageUrl: String(overrides.geminiUsageUrl ?? runnerSection.gemini_usage_url ?? DEFAULTS.GEMINI_USAGE_URL),
     paths,
   });
+}
+
+function deriveMcpAppNameFromServerName(raw) {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return '';
+  return cleaned
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+    .join(' ');
 }
 
 function pickDefinedNonEmpty(...candidates) {

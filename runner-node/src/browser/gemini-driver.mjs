@@ -52,6 +52,7 @@ import {
   POLICY_REFUSAL_EXACT_PATTERNS,
   SUPERSWARM_ALLOWED_TOOL_NAMES,
   SUPERSWARM_MCP_APP_NAME_PATTERN,
+  buildMcpAppNameMatchers,
   classifyBlacklistCloudToolCard,
   classifyIdleWithoutComplete,
   classifyLastResponseErrorOrRefusal,
@@ -74,6 +75,7 @@ export {
   POLICY_REFUSAL_EXACT_PATTERNS,
   SUPERSWARM_ALLOWED_TOOL_NAMES,
   SUPERSWARM_MCP_APP_NAME_PATTERN,
+  buildMcpAppNameMatchers,
   buildModeCandidates,
   buildModelCandidates,
   buildModelSelectorSpec,
@@ -872,7 +874,8 @@ export function extractConfirmationToolName(cardText) {
  * - 工具名必须经严格整句锚定提取并精确命中官方 12 工具白名单（严防参数注入绕过）；
  * - 无论 2 按钮还是 3 按钮卡均仅选一次性「允许 / 允许一次 / Allow / Allow once」，严禁越权点击「始终允许 / Always allow」。
  */
-export function classifySuperswarmConfirmationCard({ cardText = '', buttonTexts = [] } = {}) {
+export function classifySuperswarmConfirmationCard({ cardText = '', buttonTexts = [], appName = undefined } = {}) {
+  const matchers = buildMcpAppNameMatchers(appName);
   const safeText = String(cardText ?? '');
   const lines = safeText
     .split(/\r?\n/)
@@ -885,10 +888,10 @@ export function classifySuperswarmConfirmationCard({ cardText = '', buttonTexts 
   if (MCP_CARD_HARD_EXCLUSION_PATTERNS.some((pat) => pat.test(safeText))) {
     return { shouldClick: false, reason: 'excluded_sensitive_or_third_party', toolName: null, buttonText: null };
   }
-  if (!/^(?:(?:使用|允许|Allow|Use)\s+)?Superswarm\s*Mcp(?:\s*[:：\-·/|]\s*[A-Za-z0-9_\s-]{2,64})?$/i.test(titleText)) {
+  if (!matchers.strictTitlePattern.test(titleText)) {
     return { shouldClick: false, reason: 'app_not_superswarm', toolName: null, buttonText: null };
   }
-  const toolName = extractSuperswarmMcpToolName({ titleText, bodyRowText, detailsText });
+  const toolName = extractSuperswarmMcpToolName({ titleText, bodyRowText, detailsText, appName });
   if (!toolName || !SUPERSWARM_ALLOWED_TOOL_NAMES.has(toolName)) {
     return { shouldClick: false, reason: 'tool_not_whitelisted', toolName, buttonText: null };
   }
@@ -948,12 +951,17 @@ export function classifySuperswarmConfirmationCard({ cardText = '', buttonTexts 
    * - 严禁误关首次任务条款、Superswarm MCP 工具授权卡或真限流/报错横幅；
    * - 仅选择消极关闭按钮（关闭/忽略/不再提示/Close/Dismiss/×/✕/close），绝不点击升级/了解详情 CTA。
    */
-  export function classifyPromoBanner({ text = '', className = '', ariaLabel = '', buttonLabels = [] } = {}) {
+  export function classifyPromoBanner({ text = '', className = '', ariaLabel = '', buttonLabels = [], appName = undefined } = {}) {
     const safeText = String(text ?? '').replace(/\s+/g, ' ').trim();
     const safeAria = String(ariaLabel ?? '').replace(/\s+/g, ' ').trim();
     const combined = `${safeText} ${safeAria}`.trim();
     if (!combined) return { shouldDismiss: false, buttonIndex: -1, buttonLabel: null };
-    if (/将任务交给\s*Gemini|Delegate tasks to Gemini/i.test(combined) || SUPERSWARM_MCP_APP_NAME_PATTERN.test(combined)) {
+    const customAppPattern = appName ? buildMcpAppNameMatchers(appName).containsPattern : null;
+    if (
+      /将任务交给\s*Gemini|Delegate tasks to Gemini/i.test(combined) ||
+      SUPERSWARM_MCP_APP_NAME_PATTERN.test(combined) ||
+      (customAppPattern && customAppPattern.test(combined))
+    ) {
       return { shouldDismiss: false, buttonIndex: -1, buttonLabel: null };
     }
     if (!isBenignPromoNoticeText(combined)) {
@@ -976,11 +984,16 @@ export function classifySuperswarmConfirmationCard({ cardText = '', buttonTexts 
    * 判定前台模态框是否为 Google 推广/新功能引导广告弹窗（如 gem-discovery-card-dialog-panel）：
    * 仅选择消极关闭按钮（如「以后再说」「Not now」「暂不」「不用了」），严禁点击「立即体验」或误关任务条款/工具授权卡。
    */
-  export function classifyPromoModalDialog({ dialogText = '', className = '', buttonTexts = [] } = {}) {
+  export function classifyPromoModalDialog({ dialogText = '', className = '', buttonTexts = [], appName = undefined } = {}) {
     const safeText = String(dialogText ?? '');
     const safeClass = String(className ?? '');
-    // 绝不误关首次任务条款引导卡或 Superswarm MCP 工具确认卡
-    if (/将任务交给\s*Gemini|Delegate tasks to Gemini/i.test(safeText) || SUPERSWARM_MCP_APP_NAME_PATTERN.test(safeText)) {
+    const customAppPattern = appName ? buildMcpAppNameMatchers(appName).containsPattern : null;
+    // 绝不误关首次任务条款引导卡或 MCP 工具确认卡
+    if (
+      /将任务交给\s*Gemini|Delegate tasks to Gemini/i.test(safeText) ||
+      SUPERSWARM_MCP_APP_NAME_PATTERN.test(safeText) ||
+      (customAppPattern && customAppPattern.test(safeText))
+    ) {
       return { shouldDismiss: false, buttonText: null };
     }
     const isPromoContainer = /gem-discovery-card-dialog-panel|server-driven-modal|lumi-dialog/i.test(safeClass);
@@ -1108,7 +1121,7 @@ const CONFIRMATION_CARD_SELECTOR =
  * 3. 告警正文含 potentially unsafe 提示且详情含白名单沙箱工作目录特征（经 hasValidSandboxCwd 严格校验）；
  * 4. 按钮行必须同时存在未禁用的严格「允许」/「Allow」主按钮与「不允许」/「Deny」拒绝按钮（严禁含「始终允许」）。
  */
-export function classifySandboxApprovalCard(card = {}) {
+export function classifySandboxApprovalCard(card = {}, { appName = undefined } = {}) {
   const inSidenav = Boolean(card.inSidenav);
   const visible = card.visible !== false;
   const rawButtons = Array.isArray(card.buttons) ? card.buttons : [];
@@ -1136,10 +1149,12 @@ export function classifySandboxApprovalCard(card = {}) {
   const detailsText = String(card.detailsText || '');
   const fullText = String(card.fullText || `${titleText}\n${bodyRowText}\n${detailsText}`);
 
+  const customAppPattern = appName ? buildMcpAppNameMatchers(appName).containsPattern : null;
   // 负向排斥：命中非沙箱关键词或按钮含「始终允许」一律归类为 other_confirmation，严禁自动放行
   if (
     activeButtons.some((b) => NON_SANDBOX_ALWAYS_ALLOW_BTN_PATTERN.test(b.text)) ||
-    NON_SANDBOX_EXCLUSION_PATTERNS.some((pat) => pat.test(fullText) || pat.test(titleText))
+    NON_SANDBOX_EXCLUSION_PATTERNS.some((pat) => pat.test(fullText) || pat.test(titleText)) ||
+    (customAppPattern && (customAppPattern.test(fullText) || customAppPattern.test(titleText)))
   ) {
     return {
       isActive: true,
@@ -1194,13 +1209,13 @@ export function classifySandboxApprovalCard(card = {}) {
  * - 若同页存在任意未通过放行条件的活跃卡（other_confirmation）-> 整页保守降级为 waiting_approval(other_confirmation)，绝不跳过盲点；
  * - 若活跃卡全部安全通过 -> 选中最新（最后一张）活跃卡供上层按对应开关决策。
  */
-export function evaluateApprovalCards(cards = [], { blacklistMode = false } = {}) {
+export function evaluateApprovalCards(cards = [], { blacklistMode = false, appName = undefined } = {}) {
   const list = Array.isArray(cards) ? cards : [];
   const activeClassified = [];
   for (let i = 0; i < list.length; i += 1) {
     const raw = list[i];
     const cardIndex = Number.isInteger(raw?.cardIndex) ? raw.cardIndex : i;
-    const sandbox = classifySandboxApprovalCard(raw);
+    const sandbox = classifySandboxApprovalCard(raw, { appName });
     if (!sandbox.isActive) {
       continue;
     }
@@ -1212,7 +1227,7 @@ export function evaluateApprovalCards(cards = [], { blacklistMode = false } = {}
       });
       continue;
     }
-    const mcp = classifySuperswarmMcpApprovalCard(raw);
+    const mcp = classifySuperswarmMcpApprovalCard(raw, { appName });
     if (mcp.isActive && mcp.approvalKind === APPROVAL_KINDS.SUPERSWARM_MCP_TOOL && mcp.canAutoApprove) {
       activeClassified.push({
         ...mcp,
@@ -1221,7 +1236,7 @@ export function evaluateApprovalCards(cards = [], { blacklistMode = false } = {}
       continue;
     }
     if (blacklistMode) {
-      const bl = classifyBlacklistCloudToolCard(raw);
+      const bl = classifyBlacklistCloudToolCard(raw, { appName });
       if (bl.isActive && bl.approvalKind === APPROVAL_KINDS.CLOUD_TOOL_ACTION && bl.canAutoApprove) {
         activeClassified.push({
           ...bl,
@@ -1441,8 +1456,9 @@ export function selectFileUploadPlan(inputDescriptors = [], filePaths = []) {
  * 仅在未注入测试 pageAdapter 且真正操作浏览器时惰性加载 playwright-core。
  */
 export class PlaywrightPageAdapter {
-  constructor(loadPlaywright) {
+  constructor(loadPlaywright, { mcpAppName = DEFAULTS.FOLLOW_UP_MCP_REATTACH_APP_NAME } = {}) {
     this._loadPlaywright = loadPlaywright;
+    this._mcpAppName = String(mcpAppName || '').trim() || DEFAULTS.FOLLOW_UP_MCP_REATTACH_APP_NAME;
   }
 
   async openPage({ cdpPort, url, skipComposerWait = false, onBeforeGoto = null }) {
@@ -2599,7 +2615,7 @@ export class PlaywrightPageAdapter {
         .catch(() => []);
 
       for (const banner of banners || []) {
-        const verdict = classifyPromoBanner(banner);
+        const verdict = classifyPromoBanner({ ...banner, appName: this._mcpAppName });
         if (!verdict.shouldDismiss || verdict.buttonIndex < 0) continue;
         const closeLoc = page.locator(`[data-superswarm-promo-close="${banner.idx}:${verdict.buttonIndex}"]`).first();
         if (await closeLoc.isVisible().catch(() => false)) {
@@ -2641,7 +2657,7 @@ export class PlaywrightPageAdapter {
       // 优先精准关闭推广广告弹窗（「以后再说 / Not now」），绝不点「立即体验」
       let dismissedPromo = false;
       for (const panel of state.panels || []) {
-        const promo = classifyPromoModalDialog(panel);
+        const promo = classifyPromoModalDialog({ ...panel, appName: this._mcpAppName });
         if (!promo.shouldDismiss) continue;
         const dismissLocator = page
           .locator('.gem-discovery-card-dialog-panel button, .server-driven-modal button, mat-dialog-container button, .cdk-overlay-pane button')
@@ -3426,7 +3442,7 @@ export class PlaywrightPageAdapter {
     const tagName = await editor.evaluate((el) => el.tagName.toLowerCase()).catch(() => 'div');
 
     if (reattachSuperswarmMcp) {
-      const targetAppName = options?.targetAppName || DEFAULTS.FOLLOW_UP_MCP_REATTACH_APP_NAME;
+      const targetAppName = options?.targetAppName || this._mcpAppName || DEFAULTS.FOLLOW_UP_MCP_REATTACH_APP_NAME;
       if (tagName === 'textarea' || tagName === 'input') {
         await this._fillPlainPromptToEditor(page, editor, tagName, text);
         await page.waitForTimeout(200);
@@ -3816,7 +3832,7 @@ export class PlaywrightPageAdapter {
     if (allowToolCards || allowSandboxCards || allowBlacklistCards) {
       // 统一走原沙箱/官方 MCP 白名单 + 可选黑名单硬护栏 + 全局 TOCTOU 复核 + 仅一次性放行按钮（严禁点「始终允许」或绕过黑名单）
       const cards = await this.inspectApprovalCards(page, { settleWaitMs: 0 });
-      const evaluation = evaluateApprovalCards(cards, { blacklistMode: Boolean(allowBlacklistCards) });
+      const evaluation = evaluateApprovalCards(cards, { blacklistMode: Boolean(allowBlacklistCards), appName: this._mcpAppName });
       const kindAllowed =
         evaluation.hasActiveApproval &&
         evaluation.canAutoApprove &&
@@ -4155,6 +4171,7 @@ export class PlaywrightPageAdapter {
     const preCards = await this.inspectApprovalCards(page, { settleWaitMs: 0 });
     const preEval = evaluateApprovalCards(preCards, {
       blacklistMode: Boolean(blacklistMode || isCloudToolKind),
+      appName: this._mcpAppName,
     });
     if (
       !preEval.hasActiveApproval ||
@@ -4439,7 +4456,7 @@ export class PlaywrightPageAdapter {
   async _probeCompletionSnapshotOnce(page) {
     const gen = await this._probeGeneratingOnce(page);
     const cards = await this.inspectApprovalCards(page, { settleWaitMs: 0 });
-    const evalCards = evaluateApprovalCards(cards);
+    const evalCards = evaluateApprovalCards(cards, { appName: this._mcpAppName });
     const domState = await page
       .evaluate(({ cardSel, composerSelectors, promoPosSrc, promoExclSrc }) => {
         const SIDENAV_SELECTOR =
@@ -5315,12 +5332,18 @@ export class GeminiDriver {
     return this._playwrightModule;
   }
 
+  _mcpAppName() {
+    return String(this.config?.mcpAppName || '').trim() || DEFAULTS.FOLLOW_UP_MCP_REATTACH_APP_NAME;
+  }
+
   _getAdapter() {
     if (this.pageAdapter) {
       return this.pageAdapter;
     }
     if (!this._defaultAdapter) {
-      this._defaultAdapter = new PlaywrightPageAdapter(() => this._loadPlaywright());
+      this._defaultAdapter = new PlaywrightPageAdapter(() => this._loadPlaywright(), {
+        mcpAppName: this._mcpAppName(),
+      });
     }
     return this._defaultAdapter;
   }
@@ -5389,7 +5412,10 @@ export class GeminiDriver {
       };
     }
 
-    const evaluation = evaluateApprovalCards(cards, { blacklistMode: Boolean(allowAutoApproveBlacklist) });
+    const evaluation = evaluateApprovalCards(cards, {
+      blacklistMode: Boolean(allowAutoApproveBlacklist),
+      appName: this._mcpAppName(),
+    });
     if (!evaluation.hasActiveApproval) {
       return {
         hasActiveApproval: false,
@@ -5787,6 +5813,7 @@ export class GeminiDriver {
         const fillRes = await adapter.fillPrompt(page, prompt, {
           reattachSuperswarmMcp: true,
           mentionMenuWaitMs,
+          targetAppName: this._mcpAppName(),
         });
         mcpReattach = fillRes && typeof fillRes === 'object' && 'attempted' in fillRes
           ? fillRes

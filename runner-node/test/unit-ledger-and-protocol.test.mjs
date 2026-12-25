@@ -9182,3 +9182,73 @@ test('V2.2.16 大附件雪崩根修：全机下载并发节流、可重试拒发
   }
 });
 
+test('多机同账号：mcp_server_name / mcp_app_name 配置解析与确认卡精确隔离', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-mcp-name-'));
+  const prevServer = process.env.SUPERSWARM_MCP_SERVER_NAME;
+  const prevApp = process.env.SUPERSWARM_MCP_APP_NAME;
+  delete process.env.SUPERSWARM_MCP_SERVER_NAME;
+  delete process.env.SUPERSWARM_MCP_APP_NAME;
+  try {
+    const cfgPath = path.join(tmpRoot, 'config.toml');
+    fs.writeFileSync(
+      cfgPath,
+      [
+        'logical_ingress_urls = ["https://machine2.example.com"]',
+        'mcp_server_name = "gemini-web-mcp-bridge-2"',
+        '[runner]',
+        'runner_id = "runner-m2"',
+        '[[slots]]',
+        'slot_id = "gemini-1"',
+        'provider = "gemini_web"',
+        'cdp_port = 19230',
+      ].join('\n'),
+      'utf8',
+    );
+    const derived = loadConfig({ dataRoot: tmpRoot, configPath: cfgPath });
+    assert.equal(derived.mcpServerName, 'gemini-web-mcp-bridge-2');
+    assert.equal(derived.mcpAppName, 'Gemini Web Mcp Bridge 2');
+
+    const explicit = loadConfig({
+      dataRoot: tmpRoot,
+      configPath: cfgPath,
+      mcpAppName: 'My Office Bridge',
+    });
+    assert.equal(explicit.mcpAppName, 'My Office Bridge');
+
+    const cardMachine2 = {
+      cardIndex: 0,
+      isIslandConfirmationCard: true,
+      visible: true,
+      inSidenav: false,
+      titleText: 'Gemini Web Mcp Bridge 2',
+      bodyRowText: 'claim_task',
+      detailsText: '',
+      fullText: 'Gemini Web Mcp Bridge 2\nclaim_task',
+      buttons: [
+        { text: 'Allow once', visible: true, disabled: false, isPrimary: true },
+        { text: 'Deny', visible: true, disabled: false, isSecondary: true },
+      ],
+    };
+    const match2 = evaluateApprovalCards([cardMachine2], { appName: 'Gemini Web Mcp Bridge 2' });
+    assert.equal(match2.hasActiveApproval, true);
+    assert.equal(match2.canAutoApprove, true);
+    assert.equal(match2.toolName, 'claim_task');
+
+    const mismatch1 = evaluateApprovalCards([cardMachine2], { appName: 'Gemini Web Mcp Bridge' });
+    assert.equal(mismatch1.hasActiveApproval, true);
+    assert.equal(mismatch1.canAutoApprove, false);
+    assert.equal(mismatch1.approvalKind, APPROVAL_KINDS.OTHER_CONFIRMATION);
+
+    const cardMachine1 = { ...cardMachine2, titleText: 'Gemini Web Mcp Bridge', fullText: 'Gemini Web Mcp Bridge\nclaim_task' };
+    const mismatch2 = evaluateApprovalCards([cardMachine1], { appName: 'Gemini Web Mcp Bridge 2' });
+    assert.equal(mismatch2.canAutoApprove, false);
+    assert.equal(mismatch2.approvalKind, APPROVAL_KINDS.OTHER_CONFIRMATION);
+  } finally {
+    if (prevServer === undefined) delete process.env.SUPERSWARM_MCP_SERVER_NAME;
+    else process.env.SUPERSWARM_MCP_SERVER_NAME = prevServer;
+    if (prevApp === undefined) delete process.env.SUPERSWARM_MCP_APP_NAME;
+    else process.env.SUPERSWARM_MCP_APP_NAME = prevApp;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+

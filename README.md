@@ -104,6 +104,10 @@ logical_ingress_urls = ["https://swarm.example.com"]
 allowed_origins = ["https://gemini.google.com"]
 allow_capability_urls = false
 early_close_verified = true
+# 可选：同一 Google 账号接入多台机器时用于区分名称（默认 "gemini-web-mcp-bridge"）
+# mcp_server_name = "gemini-web-mcp-bridge-2"
+# 可选：显式指定 Gemini 网页端显示的应用名（不填则自动从 mcp_server_name 转为 Title Case，如 "Gemini Web Mcp Bridge 2"）
+# mcp_app_name = "Gemini Web Mcp Bridge 2"
 
 [gemini_defaults]
 model = "carbon"

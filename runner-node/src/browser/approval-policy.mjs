@@ -27,15 +27,61 @@ export const SUPERSWARM_ALLOWED_TOOL_NAMES = Object.freeze(
   ]),
 );
 
-export const SUPERSWARM_MCP_APP_NAME_PATTERN = /\b(?:Superswarm\s*Mcp|Gemini\s*Web\s*Mcp\s*Bridge)\b/i;
+export const SUPERSWARM_MCP_APP_NAME_PATTERN = /\b(?:Superswarm\s*Mcp|Gemini\s*Web\s*Mcp\s*Bridge)(?![\s_-]*[A-Za-z0-9])\b/i;
+
+function escapeAppNameRegExp(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/ /g, '\\s+');
+}
+
+/**
+ * 构建 MCP 应用名称匹配器：
+ * - 未传 appName 时兼容默认的 Superswarm Mcp 与 Gemini Web Mcp Bridge；
+ * - 显式传入 appName（如 "Gemini Web Mcp Bridge 2"）时严格仅匹配该名称，避免同一 Google 账号挂多台机器时互串确认卡。
+ */
+export function buildMcpAppNameMatchers(appName) {
+  const custom = String(appName || '').trim().replace(/\s+/g, ' ');
+  const altSource = custom
+    ? escapeAppNameRegExp(custom)
+    : '(?:Superswarm\\s*Mcp|Gemini\\s*Web\\s*Mcp\\s*Bridge)';
+  const containsPattern = new RegExp(`(?:^|[^A-Za-z0-9_])${altSource}(?![\\s_-]*[A-Za-z0-9])`, 'i');
+  const strictTitlePattern = new RegExp(
+    `^(?:(?:使用|允许|Allow|Use)\\s+)?${altSource}(?:\\s*[:：\\-·/|]\\s*[A-Za-z0-9_\\s-]{2,64})?$`,
+    'i',
+  );
+  const titleSuffixPattern = new RegExp(
+    `^(?:(?:使用|允许|Allow|Use)\\s+)?${altSource}\\s*[:：\\-·/|]\\s*([A-Za-z][A-Za-z0-9_\\s-]{1,63})$`,
+    'i',
+  );
+  const zhAnchoredPatterns = [
+    new RegExp(
+      `^(?:是否|要)?(?:允许|确认|让)(?:\\s*Gemini)?\\s*(?:使用|运行|调用)(?:\\s*[“"'「]?${altSource}[”"'」]?\\s*中的)?\\s*[“"'「]([A-Za-z][A-Za-z0-9_\\s-]{1,63})[”"'」](?:\\s*(?:工具|操作))?\\s*(?:吗)?[？?。.]?$`,
+      'i',
+    ),
+    new RegExp(`^${altSource}\\s*[:：\\-·/|]\\s*([A-Za-z][A-Za-z0-9_\\s-]{1,63})$`, 'i'),
+  ];
+  const genericConfirmBodyPattern = new RegExp(
+    `^(?:您确定要继续执行此操作吗[？?]?|Are you sure you want to continue\\??|This action has been flagged as potentially unsafe\\.?|请审核你认为可能敏感的操作和信息.*|Please review.*|(?:是否|要)?(?:允许|允許|让|讓)\\s*Gemini\\s*(?:(?:与|與|向)\\s*[“"'「]?${altSource}[”"'」]?\\s*)?(?:共享|分享)(?:信息|資訊|数据|數據|内容|內容)(?:来|來)?完成(?:此|该|这项|這項|你的)?(?:任务|任務)(?:吗|嗎)?[？?。.]?|(?:(?:Do you want(?:\\s+to)?\\s+)?(?:allow|let)\\s+Gemini(?:\\s+to)?|Do you want\\s+Gemini\\s+to)\\s+share\\s+(?:info|information|data)(?:\\s+with\\s+${altSource})?\\s+to\\s+complete\\s+(?:this|the|your)\\s+task[？?.]?)$`,
+    'i',
+  );
+  return {
+    appName: custom || null,
+    altSource,
+    containsPattern,
+    strictTitlePattern,
+    titleSuffixPattern,
+    zhAnchoredPatterns,
+    genericConfirmBodyPattern,
+  };
+}
 
 export const MCP_APPROVE_ONCE_BTN_PATTERN = /^(允许|允许一次|Allow|Allow once)$/i;
 export const STRICT_ALLOW_ONCE_BTN_PATTERN = /^(允许一次|Allow once)$/i;
 export const ALWAYS_ALLOW_FORBIDDEN_BTN_PATTERN = /^(始终允许|Always allow)$/i;
 export const MCP_DENY_BTN_PATTERN = /^(不允许|拒绝|Deny|Don't allow|Decline)$/i;
-
-const SUPERSWARM_STRICT_TITLE_PATTERN =
-  /^(?:(?:使用|允许|Allow|Use)\s+)?Superswarm\s*Mcp(?:\s*[:：\-·/|]\s*[A-Za-z0-9_\s-]{2,64})?$/i;
 
 /**
  * 针对自家 Superswarm Mcp 确认卡的严格负向排斥列表：
@@ -95,37 +141,33 @@ export function extractSuperswarmMcpToolName({
   titleText = '',
   bodyRowText = '',
   detailsText = '',
+  appName = undefined,
 } = {}) {
+  const matchers = buildMcpAppNameMatchers(appName);
   const safeTitle = String(titleText || '').replace(/\s+/g, ' ').trim();
   const safeBody = String(bodyRowText || '').replace(/\s+/g, ' ').trim();
   const safeDetails = String(detailsText || '').trim();
 
   // 1) 标题显式后缀
-  const titleSuffixMatch = safeTitle.match(
-    /^(?:(?:使用|允许|Allow|Use)\s+)?Superswarm\s*Mcp\s*[:：\-·/|]\s*([A-Za-z][A-Za-z0-9_\s-]{1,63})$/i,
-  );
-  if (titleSuffixMatch && titleSuffixMatch[1] && !SUPERSWARM_MCP_APP_NAME_PATTERN.test(titleSuffixMatch[1])) {
+  const titleSuffixMatch = safeTitle.match(matchers.titleSuffixPattern);
+  if (titleSuffixMatch && titleSuffixMatch[1] && !matchers.containsPattern.test(titleSuffixMatch[1])) {
     const norm = normalizeMcpToolName(titleSuffixMatch[1]);
     if (norm) return norm;
   }
 
   // 2) 主说明行（bodyRowText）严格整句锚定提取（显式句式优先于裸短工具名，避免英文完整句子被当裸短语）
-  const bodyIsGenericOrEmpty = !safeBody || GENERIC_CONFIRM_BODY_PATTERN.test(safeBody);
+  const bodyIsGenericOrEmpty = !safeBody || matchers.genericConfirmBodyPattern.test(safeBody);
   if (safeBody && !bodyIsGenericOrEmpty) {
     // 2A) 整行显式 "工具: xxx" / "Tool: xxx"（严禁在句中括号里捞 Tool:）
     const explicitFullLine = safeBody.match(/^(?:工具|Tool)\s*[:：]\s*([A-Za-z][A-Za-z0-9_\s-]{1,63})$/i);
-    if (explicitFullLine && explicitFullLine[1] && !SUPERSWARM_MCP_APP_NAME_PATTERN.test(explicitFullLine[1])) {
+    if (explicitFullLine && explicitFullLine[1] && !matchers.containsPattern.test(explicitFullLine[1])) {
       return normalizeMcpToolName(explicitFullLine[1]);
     }
 
     // 2B) 整句锚定中文确认文案
-    const zhAnchoredPatterns = [
-      /^(?:是否|要)?(?:允许|确认|让)(?:\s*Gemini)?\s*(?:使用|运行|调用)(?:\s*[“"'「]?Superswarm\s*Mcp[”"'」]?\s*中的)?\s*[“"'「]([A-Za-z][A-Za-z0-9_\s-]{1,63})[”"'」](?:\s*(?:工具|操作))?\s*(?:吗)?[？?。.]?$/i,
-      /^Superswarm\s*Mcp\s*[:：\-·/|]\s*([A-Za-z][A-Za-z0-9_\s-]{1,63})$/i,
-    ];
-    for (const pat of zhAnchoredPatterns) {
+    for (const pat of matchers.zhAnchoredPatterns) {
       const m = safeBody.match(pat);
-      if (m && m[1] && !SUPERSWARM_MCP_APP_NAME_PATTERN.test(m[1])) {
+      if (m && m[1] && !matchers.containsPattern.test(m[1])) {
         return normalizeMcpToolName(m[1]);
       }
     }
@@ -134,19 +176,19 @@ export function extractSuperswarmMcpToolName({
     const enQuotedMatch = safeBody.match(
       /^(?:Do you want(?:\s+Gemini)?\s+to\s+|Allow(?:\s+Gemini)?\s+to\s+|Permit(?:\s+Gemini)?\s+to\s+|Let(?:\s+Gemini)?\s+)?(?:use|run|call)\s+[“"'`]([A-Za-z][A-Za-z0-9_\s-]{1,63})[”"'`](?:\s+(?:from|in|on|with|to|for|now|using|via|tool)\b[^()]*|[?？.]|$)/i,
     );
-    if (enQuotedMatch && enQuotedMatch[1] && !SUPERSWARM_MCP_APP_NAME_PATTERN.test(enQuotedMatch[1])) {
+    if (enQuotedMatch && enQuotedMatch[1] && !matchers.containsPattern.test(enQuotedMatch[1])) {
       return normalizeMcpToolName(enQuotedMatch[1]);
     }
 
     const enUnquotedMatch = safeBody.match(
       /^(?:Do you want(?:\s+Gemini)?\s+to\s+|Allow(?:\s+Gemini)?\s+to\s+|Permit(?:\s+Gemini)?\s+to\s+|Let(?:\s+Gemini)?\s+)(?:use|run|call)\s+([A-Za-z][A-Za-z0-9_]*(?:[\s_-][A-Za-z0-9_]+){0,3}?)(?:\s+(?:from|in|on|with|to|for|now|using|via|tool)\b|[?？.]|$)/i,
     );
-    if (enUnquotedMatch && enUnquotedMatch[1] && !SUPERSWARM_MCP_APP_NAME_PATTERN.test(enUnquotedMatch[1])) {
+    if (enUnquotedMatch && enUnquotedMatch[1] && !matchers.containsPattern.test(enUnquotedMatch[1])) {
       return normalizeMcpToolName(enUnquotedMatch[1]);
     }
 
     // 2D) 纯短工具名（如 Island 直接显示 "workspace read chunk" 或 "delete everything"，严格限 <=4 词）
-    if (/^[A-Za-z][A-Za-z0-9_]*(?:[\s_-][A-Za-z0-9_]+){0,3}$/.test(safeBody) && safeBody.length <= 64 && !SUPERSWARM_MCP_APP_NAME_PATTERN.test(safeBody)) {
+    if (/^[A-Za-z][A-Za-z0-9_]*(?:[\s_-][A-Za-z0-9_]+){0,3}$/.test(safeBody) && safeBody.length <= 64 && !matchers.containsPattern.test(safeBody)) {
       return normalizeMcpToolName(safeBody);
     }
 
@@ -164,10 +206,10 @@ export function extractSuperswarmMcpToolName({
       return null;
     }
     const explicitFirst = firstLine.match(/^(?:工具|Tool)\s*[:：]\s*([A-Za-z][A-Za-z0-9_\s-]{1,63})$/i);
-    if (explicitFirst && explicitFirst[1] && !SUPERSWARM_MCP_APP_NAME_PATTERN.test(explicitFirst[1])) {
+    if (explicitFirst && explicitFirst[1] && !matchers.containsPattern.test(explicitFirst[1])) {
       return normalizeMcpToolName(explicitFirst[1]);
     }
-    if (/^[A-Za-z][A-Za-z0-9_\s-]{1,63}$/.test(firstLine) && !SUPERSWARM_MCP_APP_NAME_PATTERN.test(firstLine)) {
+    if (/^[A-Za-z][A-Za-z0-9_\s-]{1,63}$/.test(firstLine) && !matchers.containsPattern.test(firstLine)) {
       return normalizeMcpToolName(firstLine);
     }
   }
@@ -183,7 +225,8 @@ export function extractSuperswarmMcpToolName({
  *    且提取的工具名精确命中 core/src/rpc.rs 官方 12 工具白名单；
  * 4. 按钮行必须同时存在未禁用的一次性「允许 / 允许一次 / Allow / Allow once」按钮（绝不点「始终允许 / Always allow」）与「不允许 / 拒绝 / Deny」拒绝按钮。
  */
-export function classifySuperswarmMcpApprovalCard(card = {}) {
+export function classifySuperswarmMcpApprovalCard(card = {}, { appName = undefined } = {}) {
+  const matchers = buildMcpAppNameMatchers(appName);
   const inSidenav = Boolean(card.inSidenav);
   const visible = card.visible !== false;
   const rawButtons = Array.isArray(card.buttons) ? card.buttons : [];
@@ -228,8 +271,8 @@ export function classifySuperswarmMcpApprovalCard(card = {}) {
     };
   }
 
-  // 标题必须严格归属 Superswarm Mcp（严防第三方卡片正文出现 Superswarm Mcp 词组绕过）
-  const titleMatchesSuperswarm = SUPERSWARM_STRICT_TITLE_PATTERN.test(titleText);
+  // 标题必须严格归属目标 MCP 应用名（严防第三方卡片或同账号其他机器的 MCP 卡绕过）
+  const titleMatchesSuperswarm = matchers.strictTitlePattern.test(titleText);
   if (!isKnownConfirmationCard || !titleMatchesSuperswarm) {
     return {
       isActive: true,
@@ -247,6 +290,7 @@ export function classifySuperswarmMcpApprovalCard(card = {}) {
     titleText,
     bodyRowText,
     detailsText,
+    appName,
   });
   if (!toolName || !SUPERSWARM_ALLOWED_TOOL_NAMES.has(toolName)) {
     return {
@@ -374,7 +418,8 @@ export function matchBlacklistHardGuard({
  * 4. 不再因卡片存在「始终允许 / Always allow」按钮排斥整卡，但严禁选择「始终允许」——必须同时存在未禁用的一次性允许按钮
  *    `^(允许|允许一次|Allow|Allow once)$` 与拒绝按钮，且优先选择「允许一次 / Allow once」精准点一次性放行，返回 cloud_tool_action。
  */
-export function classifyBlacklistCloudToolCard(card = {}) {
+export function classifyBlacklistCloudToolCard(card = {}, { appName = undefined } = {}) {
+  const matchers = buildMcpAppNameMatchers(appName);
   const inSidenav = Boolean(card.inSidenav);
   const visible = card.visible !== false;
   const rawButtons = Array.isArray(card.buttons) ? card.buttons : [];
@@ -434,8 +479,8 @@ export function classifyBlacklistCloudToolCard(card = {}) {
     };
   }
 
-  // 2) 自家 Superswarm Mcp 卡片若未通过前序 12 工具白名单，严禁借黑名单模式绕过
-  if (SUPERSWARM_STRICT_TITLE_PATTERN.test(titleText)) {
+  // 2) 自家 MCP 卡片若未通过前序 12 工具白名单，严禁借黑名单模式绕过
+  if (matchers.strictTitlePattern.test(titleText) || buildMcpAppNameMatchers().strictTitlePattern.test(titleText)) {
     return {
       isActive: true,
       approvalKind: APPROVAL_KINDS.OTHER_CONFIRMATION,

@@ -497,6 +497,40 @@ fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
+fn mcp_server_name(app: &App) -> String {
+    const DEFAULT_NAME: &str = "gemini-web-mcp-bridge";
+    let candidate = std::env::var("SUPERSWARM_MCP_SERVER_NAME")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            app.config
+                .get("mcp_server_name")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            app.config
+                .get("runner")
+                .and_then(|section| section.get("mcp_server_name"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    match candidate {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty()
+                && trimmed.chars().count() <= 64
+                && !trimmed.chars().any(char::is_control)
+            {
+                trimmed.to_owned()
+            } else {
+                DEFAULT_NAME.to_owned()
+            }
+        }
+        None => DEFAULT_NAME.to_owned(),
+    }
+}
+
 pub async fn process(app: &App, principal: Option<&Value>, bytes: &[u8]) -> Option<Value> {
     process_http(app, principal, bytes).await
 }
@@ -531,7 +565,7 @@ pub(crate) async fn process_http(
     }
     params.as_object_mut()?.remove("_meta");
     let local_call = principal.is_none();
-    let server = json!({"name":"gemini-web-mcp-bridge","version":env!("CARGO_PKG_VERSION")});
+    let server = json!({"name": mcp_server_name(app), "version": env!("CARGO_PKG_VERSION")});
     let caps = json!({"tools":{}});
     let result = match method.as_str() {
         "ping" => json!({}),
@@ -649,4 +683,48 @@ pub(crate) async fn process_http(
         _ => return Some(rpc_error(&id, -32601, "Method not found")),
     };
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn mcp_server_name_uses_default_and_config_override() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let default_app = App::open(
+            dir.path(),
+            json!({"logical_ingress_urls":["https://gateway.example.com"]}),
+        )?;
+        let init_req = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25"}
+        }))?;
+        let default_reply = process(&default_app, None, &init_req)
+            .await
+            .expect("initialize reply");
+        assert_eq!(
+            default_reply["result"]["serverInfo"]["name"],
+            "gemini-web-mcp-bridge"
+        );
+
+        let dir2 = tempfile::tempdir()?;
+        let custom_app = App::open(
+            dir2.path(),
+            json!({
+                "logical_ingress_urls":["https://gateway.example.com"],
+                "mcp_server_name": "gemini-web-mcp-bridge-2"
+            }),
+        )?;
+        let custom_reply = process(&custom_app, None, &init_req)
+            .await
+            .expect("custom initialize reply");
+        assert_eq!(
+            custom_reply["result"]["serverInfo"]["name"],
+            "gemini-web-mcp-bridge-2"
+        );
+        Ok(())
+    }
 }
